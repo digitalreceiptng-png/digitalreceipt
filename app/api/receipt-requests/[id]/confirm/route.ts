@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { generateUniqueIdentifier, generateReceiptNumber } from '@/lib/generateIds'
-import { deductWallet } from '@/lib/wallet'
+import { deductWallet, creditWallet } from '@/lib/wallet'
 import { sendEmail } from '@/lib/email'
 import { logActivity } from '@/lib/activity'
 
@@ -87,6 +87,19 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const transactionDate = submission.payment_date ?? new Date().toISOString().split('T')[0]
 
+  // Deduct BEFORE inserting — deduct_wallet is atomic (only debits if
+  // balance >= amount), so a charged receipt must never exist without its
+  // debit actually landing.
+  if (chargedAmount > 0) {
+    const deduction = await deductWallet(user.id, chargedAmount, `Receipt Request Approval — ${receipt_number}`)
+    if (!deduction.success) {
+      return NextResponse.json({
+        error: deduction.error === 'Insufficient balance' ? 'Insufficient wallet balance. You need ₦200 to approve a receipt request.' : 'Could not charge wallet. Please try again.',
+        code: 'INSUFFICIENT_BALANCE',
+      }, { status: 402 })
+    }
+  }
+
   const { data: receipt, error: receiptError } = await db
     .from('receipts')
     .insert({
@@ -117,7 +130,15 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     .select()
     .single()
 
-  if (receiptError) return NextResponse.json({ error: receiptError.message }, { status: 500 })
+  if (receiptError) {
+    // Already-debited wallet for a receipt that didn't end up getting created —
+    // refund it rather than leaving the customer out of pocket.
+    if (chargedAmount > 0) {
+      const refund = await creditWallet(user.id, chargedAmount, `Refund — failed receipt insert (${receipt_number})`)
+      if (!refund.success) console.error('[receipt-request confirm] failed to refund wallet after insert error:', refund.error, user.id, chargedAmount)
+    }
+    return NextResponse.json({ error: receiptError.message }, { status: 500 })
+  }
 
   // Insert line item if description provided
   if (submission.item_description) {
@@ -132,11 +153,6 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       sort_order: 0,
     })
     void descLabel // referenced in notes above
-  }
-
-  // Deduct wallet
-  if (chargedAmount > 0) {
-    await deductWallet(user.id, chargedAmount, `Receipt Request Approval — ${receipt_number}`, receipt.id)
   }
 
   // Update submission

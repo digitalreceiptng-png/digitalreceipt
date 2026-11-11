@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { generateUniqueIdentifier, generateReceiptNumber } from '@/lib/generateIds'
-import { calculateCharge, deductWallet } from '@/lib/wallet'
+import { calculateCharge, deductWallet, creditWallet } from '@/lib/wallet'
 import { cookies } from 'next/headers'
 import { logActivity } from '@/lib/activity'
 import { getStaffScopes, isScopeAccessible, resolveStaffRow } from '@/lib/staff-scopes'
@@ -143,6 +143,21 @@ export async function POST(request: NextRequest) {
 
   const sellerRc = activeSubAccount ? activeSubAccount.rc_number : (profile.rc_number ?? null)
 
+  // ── Deduct wallet BEFORE inserting — a charged receipt must never exist
+  // without its debit actually landing. deduct_wallet is atomic (only debits
+  // if balance >= amount), so this is the real, authoritative check; the
+  // balance read above is just for a friendlier error message.
+  const tierLabel = receiptType.charAt(0).toUpperCase() + receiptType.slice(1)
+  if (chargedAmount > 0) {
+    const deduction = await deductWallet(billingUserId, chargedAmount, `${tierLabel} Receipt — ${receipt_number}`)
+    if (!deduction.success) {
+      return NextResponse.json(
+        { error: deduction.error === 'Insufficient balance' ? 'Insufficient wallet balance' : 'Could not charge wallet. Please try again.', code: 'INSUFFICIENT_BALANCE' },
+        { status: 402 }
+      )
+    }
+  }
+
   const { data: newReceipt, error: receiptError } = await adminDb
     .from('receipts')
     .insert({
@@ -167,20 +182,14 @@ export async function POST(request: NextRequest) {
     .select()
     .single()
 
-  if (receiptError) return NextResponse.json({ error: receiptError.message }, { status: 500 })
-
-  // ── Deduct wallet if charged ───────────────────────────────────────────────
-  if (chargedAmount > 0) {
-    const tierLabel = receiptType.charAt(0).toUpperCase() + receiptType.slice(1)
-    const deduction = await deductWallet(
-      billingUserId,
-      chargedAmount,
-      `${tierLabel} Receipt — ${receipt_number}`,
-      newReceipt.id
-    )
-    if (!deduction.success) {
-      console.error('Wallet deduction failed after receipt insert:', deduction.error, newReceipt.id)
+  if (receiptError) {
+    // The wallet was already debited for a receipt that didn't end up getting
+    // created — refund it rather than leaving the customer out of pocket.
+    if (chargedAmount > 0) {
+      const refund = await creditWallet(billingUserId, chargedAmount, `Refund — failed receipt insert (${receipt_number})`)
+      if (!refund.success) console.error('Failed to refund wallet after receipt insert error:', refund.error, billingUserId, chargedAmount)
     }
+    return NextResponse.json({ error: receiptError.message }, { status: 500 })
   }
 
   // ── Insert line items ──────────────────────────────────────────────────────

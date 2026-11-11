@@ -84,6 +84,30 @@ export async function deductWallet(
   return { success: true, newBalance: rounded }
 }
 
+// Compensating credit — used to undo a deductWallet() charge when the action it
+// was paying for (e.g. a receipt insert) fails after the deduction already succeeded.
+export async function creditWallet(
+  userId: string,
+  amount: number,
+  description: string
+): Promise<{ success: boolean; newBalance?: number; error?: string }> {
+  const db = createAdminClient()
+  const { data: newBalance, error } = await db.rpc('credit_wallet', { p_user_id: userId, p_amount: amount })
+  if (error) return { success: false, error: error.message }
+
+  const rounded = parseFloat(Number(newBalance).toFixed(2))
+
+  await db.from('wallet_transactions').insert({
+    user_id: userId,
+    type: 'credit',
+    amount,
+    description,
+    balance_after: rounded,
+  })
+
+  return { success: true, newBalance: rounded }
+}
+
 async function checkAndSendLowBalanceAlert(userId: string, balance: number): Promise<void> {
   const silver = TIER_PRICES.silver // 100
   // Only alert when balance can cover 1–2 Silver receipts (₦100–₦199)

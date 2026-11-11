@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { verifyOrgToken } from '@/lib/org-auth'
-import { calculateCharge, deductWallet } from '@/lib/wallet'
+import { calculateCharge, deductWallet, creditWallet } from '@/lib/wallet'
 import { generateUniqueIdentifier, generateReceiptNumber } from '@/lib/generateIds'
 
 async function uniqueId(db: ReturnType<typeof createAdminClient>): Promise<string> {
@@ -107,6 +107,20 @@ export async function POST(
     column_labels:    rest.column_labels    ?? null,
   }
 
+  // Deduct BEFORE inserting — deduct_wallet is atomic (only debits if
+  // balance >= amount), so a charged receipt must never exist without its
+  // debit actually landing.
+  const tierLabel = receipt_type.charAt(0).toUpperCase() + receipt_type.slice(1)
+  if (chargedAmount > 0) {
+    const deduction = await deductWallet(ownerId, chargedAmount, `${tierLabel} Receipt — ${receipt_number}`)
+    if (!deduction.success) {
+      return NextResponse.json(
+        { error: deduction.error === 'Insufficient balance' ? 'Insufficient wallet balance.' : 'Could not charge wallet. Please try again.', code: 'INSUFFICIENT_BALANCE' },
+        { status: 402 }
+      )
+    }
+  }
+
   const { data: newReceipt, error: receiptError } = await db
     .from('receipts')
     .insert({
@@ -131,6 +145,12 @@ export async function POST(
 
   if (receiptError) {
     console.error('[org-receipt] insert error:', receiptError.message)
+    // Already-debited wallet for a receipt that didn't end up getting created —
+    // refund it rather than leaving the customer out of pocket.
+    if (chargedAmount > 0) {
+      const refund = await creditWallet(ownerId, chargedAmount, `Refund — failed receipt insert (${receipt_number})`)
+      if (!refund.success) console.error('[org-receipt] failed to refund wallet after insert error:', refund.error, ownerId, chargedAmount)
+    }
     return NextResponse.json({ error: receiptError.message }, { status: 500 })
   }
 
@@ -145,14 +165,6 @@ export async function POST(
         sort_order:  idx,
       }))
     )
-  }
-
-  if (chargedAmount > 0) {
-    const tierLabel = receipt_type.charAt(0).toUpperCase() + receipt_type.slice(1)
-    const deduction = await deductWallet(ownerId, chargedAmount, `${tierLabel} Receipt — ${receipt_number}`, newReceipt.id)
-    if (!deduction.success) {
-      console.error('[org-receipt] wallet deduction failed:', deduction.error, newReceipt.id)
-    }
   }
 
   return NextResponse.json({ receipt: newReceipt }, { status: 201 })
