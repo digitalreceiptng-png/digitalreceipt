@@ -1120,7 +1120,9 @@ export default function ReceiptDetailPage() {
           </span>
         </div>
         <div>
-          <p className="text-xs text-ink-dim font-medium mb-0.5">Receipt Number</p>
+          <p className="text-xs text-ink-dim font-medium mb-0.5">
+            {receipt.reference_number && receipt.reference_number === receipt.receipt_number ? ((receipt as any).reference_label || 'Reference') : 'Receipt Number'}
+          </p>
           <p className="font-mono text-sm text-ink">{receipt.receipt_number}</p>
         </div>
         <div>
