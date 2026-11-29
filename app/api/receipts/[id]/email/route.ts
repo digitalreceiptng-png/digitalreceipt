@@ -198,5 +198,49 @@ export async function POST(
 
   if (emailError) return NextResponse.json({ error: emailError.message }, { status: 500 })
 
+  // Remember every address this went to (customer sends only — not the
+  // issuer's own copy), so it shows up as a quick-pick next time instead of
+  // having to be retyped.
+  if (!issuerCopy) {
+    for (const email of recipients) {
+      const { data: existing } = await admin
+        .from('receipt_email_history')
+        .select('id, send_count')
+        .eq('receipt_id', id)
+        .eq('email', email)
+        .maybeSingle()
+      if (existing) {
+        await admin.from('receipt_email_history').update({
+          send_count: existing.send_count + 1,
+          last_sent_at: new Date().toISOString(),
+        }).eq('id', existing.id)
+      } else {
+        await admin.from('receipt_email_history').insert({
+          receipt_id: id, user_id: user.id, email,
+        })
+      }
+    }
+  }
+
   return NextResponse.json({ ok: true, sentTo: recipients })
+}
+
+// GET — list addresses this receipt's email has previously been sent to, most recent first.
+export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const admin = createAdminClient()
+  const { data: receipt } = await admin.from('receipts').select('id').eq('id', id).eq('user_id', user.id).single()
+  if (!receipt) return NextResponse.json({ error: 'Receipt not found.' }, { status: 404 })
+
+  const { data: history } = await admin
+    .from('receipt_email_history')
+    .select('email, send_count, last_sent_at')
+    .eq('receipt_id', id)
+    .order('last_sent_at', { ascending: false })
+
+  return NextResponse.json({ history: history ?? [] })
 }

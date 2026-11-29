@@ -38,6 +38,7 @@ export default function ReceiptDetailPage() {
   const [emailInput, setEmailInput] = useState('')
   const [sending, setSending] = useState(false)
   const [emailSent, setEmailSent] = useState(false)
+  const [emailHistory, setEmailHistory] = useState<{ email: string; send_count: number; last_sent_at: string }[]>([])
   const [emailError, setEmailError] = useState('')
 
   // SMS state
@@ -136,6 +137,12 @@ export default function ReceiptDetailPage() {
     searchMergeTargets(receipt.buyer_name ?? '')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mergeOpen])
+
+  // Load addresses this receipt's email has previously gone to, so they're one click away
+  useEffect(() => {
+    if (!emailOpen) return
+    fetch(`/api/receipts/${id}/email`).then(r => r.json()).then(d => setEmailHistory(d.history ?? [])).catch(() => {})
+  }, [emailOpen, id])
 
   // Load numbers this receipt's SMS has previously gone to, so they're one click away
   useEffect(() => {
@@ -294,6 +301,7 @@ export default function ReceiptDetailPage() {
     const data = await res.json()
     setSending(false)
     if (!res.ok) { setEmailError(data.error ?? 'Failed to send email.'); return }
+    fetch(`/api/receipts/${id}/email`).then(r => r.json()).then(d => setEmailHistory(d.history ?? [])).catch(() => {})
     setEmailSent(true)
     setTimeout(() => { setEmailOpen(false); setEmailSent(false) }, 3000)
   }
@@ -644,6 +652,34 @@ export default function ReceiptDetailPage() {
                 </button>
               </div>
               <p className="text-xs text-ink-dim">Separate multiple addresses with a comma.</p>
+              {(() => {
+                const currentEmails = emailInput.split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
+                const suggestions = emailHistory.filter(h => !currentEmails.includes(h.email.toLowerCase()))
+                if (suggestions.length === 0) return null
+                return (
+                  <div className="pt-1">
+                    <p className="text-[11px] text-ink-dim mb-1.5">Previously sent to</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {suggestions.map(h => (
+                        <button
+                          key={h.email}
+                          type="button"
+                          onClick={() => {
+                            setEmailInput(v => {
+                              const trimmed = v.trim()
+                              return trimmed ? `${trimmed.replace(/,\s*$/, '')}, ${h.email}` : h.email
+                            })
+                            setEmailError('')
+                          }}
+                          className="px-2.5 py-1 text-xs rounded-full border border-border text-ink-muted hover:border-forest/40 hover:text-forest transition-colors"
+                        >
+                          {h.email}{h.send_count > 1 ? ` ×${h.send_count}` : ''}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           )}
 
