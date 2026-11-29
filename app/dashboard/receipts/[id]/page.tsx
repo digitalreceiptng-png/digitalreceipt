@@ -17,6 +17,7 @@ import AmountInput from '@/components/ui/AmountInput'
 import InstallmentSchedule from './InstallmentSchedule'
 import EditItems from './EditItems'
 import EditName from './EditName'
+import EditReferenceNumber from './EditReferenceNumber'
 import EditAmountPaid from './EditAmountPaid'
 import DeleteReceipt from './DeleteReceipt'
 import type { Receipt, ReceiptItem } from '@/types'
@@ -75,6 +76,7 @@ export default function ReceiptDetailPage() {
   const [installmentOpen, setInstallmentOpen] = useState(false)
   const [editItemsOpen, setEditItemsOpen] = useState(false)
   const [editNameOpen, setEditNameOpen] = useState(false)
+  const [editReferenceOpen, setEditReferenceOpen] = useState(false)
   const [editAmountPaidOpen, setEditAmountPaidOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [restoring, setRestoring] = useState(false)
@@ -488,6 +490,18 @@ export default function ReceiptDetailPage() {
         >
           <Pencil size={15} />
           Edit Name
+        </button>
+
+        <button
+          onClick={() => setEditReferenceOpen(v => !v)}
+          className={`flex items-center justify-center gap-2 px-3.5 py-2.5 border rounded-lg text-sm font-semibold transition-colors ${
+            editReferenceOpen
+              ? 'border-blue-400 bg-blue-50 text-blue-700'
+              : 'border-border text-ink-muted hover:border-blue-400/50 hover:text-blue-700 bg-white'
+          }`}
+        >
+          <Pencil size={15} />
+          Edit {receipt.reference_number && receipt.reference_number === receipt.receipt_number ? ((receipt as any).reference_label || 'Reference') : 'Receipt No.'}
         </button>
 
         <button
@@ -1022,6 +1036,18 @@ export default function ReceiptDetailPage() {
           onClose={() => setEditNameOpen(false)}
           onUpdated={(buyerName) => {
             setReceipt(r => r ? { ...r, buyer_name: buyerName } : r)
+          }}
+        />
+      )}
+
+      {editReferenceOpen && receipt && (
+        <EditReferenceNumber
+          receiptId={receipt.id}
+          currentValue={receipt.reference_number || receipt.receipt_number}
+          label={receipt.reference_number && receipt.reference_number === receipt.receipt_number ? ((receipt as any).reference_label || 'Reference') : 'Receipt No.'}
+          onClose={() => setEditReferenceOpen(false)}
+          onUpdated={(receiptNumber, referenceNumber) => {
+            setReceipt(r => r ? { ...r, receipt_number: receiptNumber, reference_number: referenceNumber } : r)
           }}
         />
       )}
