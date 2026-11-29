@@ -15,3 +15,16 @@ create table if not exists receipt_reference_edit_otps (
 );
 
 create index if not exists receipt_reference_edit_otps_receipt_id_idx on receipt_reference_edit_otps(receipt_id);
+
+-- Stores OTP hashes — service-role only, same treatment as admin_otps in
+-- supabase-rls-fix.sql. The app never queries this table via anon/authenticated.
+alter table receipt_reference_edit_otps enable row level security;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies where tablename = 'receipt_reference_edit_otps' and schemaname = 'public'
+  ) then
+    execute 'create policy "no_direct_access" on public.receipt_reference_edit_otps as restrictive for all to anon, authenticated using (false)';
+  end if;
+end $$;
